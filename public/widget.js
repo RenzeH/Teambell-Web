@@ -1,4 +1,4 @@
-// 貼一行就能使用：<script src="https://call.juyue.tw/widget.js" data-site-key="pk_xxx" async></script>
+// Add one line to use it: <script src="https://call.juyue.tw/widget.js" data-site-key="pk_xxx" async></script>
 (() => {
   const script = document.currentScript;
   const key = script && script.dataset.siteKey;
@@ -13,7 +13,7 @@
 
   let frame, restoreScroll;
 
-  // 通話視窗開著時背景不能捲動；iPhone 的 Safari 只設 overflow 擋不住，要把 body 固定在原位
+  // The page must not scroll behind the call window. Safari on iPhone ignores overflow alone, so pin the body.
   function lockScroll() {
     const body = document.body;
     const y = window.scrollY;

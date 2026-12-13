@@ -36,3 +36,34 @@ button.option strong { display: block; font-size: 18px; font-weight: 500; }
 button.option span { display: block; font-size: 14px; color: var(--muted); }
 button.link { width: auto; align-self: flex-start; background: none; color: var(--accent); padding: 14px 0; margin-top: 24px; }
 .gap { flex: 1; }
+/* Keep the whole form in view: the window that holds this page is often shorter than the form. */
+@media (max-height: 720px) {
+  main { padding: 28px 28px 12px; }
+  .content { padding-block: 12px; }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  .lead { margin-bottom: 14px; }
+  .field { margin-bottom: 10px; }
+  .field > span { margin-bottom: 4px; }
+  input, select, textarea { padding-block: 10px; }
+  textarea { height: 72px; }
+  button { padding-block: 12px; }
+  button + button { margin-top: 8px; }
+  button.option { padding-block: 12px; }
+  .notice { line-height: 1.5; padding-top: 4px; }
+  .error { min-height: 12px; line-height: 1.4; margin-bottom: 10px; }
+  #turnstile { padding-bottom: 12px; }
+  footer { padding-bottom: 12px; }
+}
+@media (max-height: 600px) {
+  main { padding-top: 20px; }
+  h1 { font-size: 22px; }
+  .lead { font-size: 14px; margin-bottom: 8px; }
+  .field { margin-bottom: 8px; }
+  .field > span { margin-bottom: 2px; }
+  input, select, textarea { padding-block: 7px; }
+  textarea { height: 40px; }
+  .notice { font-size: 12px; line-height: 1.4; }
+  .error { min-height: 8px; margin-block: 2px 8px; }
+  button { padding-block: 10px; }
+  footer { padding-bottom: 8px; }
+}

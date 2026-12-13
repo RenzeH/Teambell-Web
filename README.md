@@ -1,44 +1,69 @@
-# Teambell 網頁通話
+<p align="center"><img src="assets/teambell.png" width="80" alt="Teambell"></p>
 
-訪客在你的網站按一下，就能和你的公司通話或留言。這裡是訪客瀏覽器裡執行的程式，公開讓你確認它做了什麼。
+<h1 align="center">Teambell</h1>
 
-產品介紹：https://juyue.tw/products/call
+<p align="center">Calls from your website, answered by your whole company.</p>
 
-## 使用
+<p align="center"><a href="https://juyue.tw/en/products/call">Product page</a> · <a href="https://juyue.tw/en/contact">Contact</a></p>
 
-在網頁加一行，換成你自己的網站金鑰：
+**English** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [Français](README.fr.md)
+
+<img src="assets/teambell-hero.jpg" alt="An incoming Teambell call on a Mac, next to an iPhone">
+
+A visitor clicks once and talks to your company from the browser. Nothing to dial, nothing to install. Your team answers on Mac or iPhone.
+
+This repository holds the code that runs in your visitors’ browsers, published so you can see exactly what it does. The server, apps and console are not included.
+
+## Quick start
+
+Add one line to your page, with your own site key:
 
 ```html
-<script src="https://call.juyue.tw/widget.js" data-site-key="pk_你的金鑰" async></script>
+<script src="https://call.juyue.tw/widget.js" data-site-key="pk_your_site_key" async></script>
 ```
 
-請直接載入上面的網址，不用自己架設。`data-label` 可以改按鈕文字。
+Load the script from the address above; there is nothing to host. Teambell is not open for sign-up yet, so site keys will be available once the apps are released.
 
-## 檔案
+### Options
 
-| 檔案 | 用途 |
+| Attribute | Required | Description |
+|---|---|---|
+| `data-site-key` | Yes | Your site key |
+| `data-label` | No | Text on the call button |
+
+## What happens on a call
+
+1. The page shows a button. Nothing else loads, and the microphone is not requested.
+2. The visitor clicks, and the call window opens.
+3. They enter a name and phone number, then start the call.
+4. Your Macs and iPhones ring. If nobody answers, the visitor can leave a message.
+
+## Privacy and security
+
+- Audio travels through a relay, so neither side sees the other’s IP address.
+- If calls are recorded, the visitor is told before the call starts.
+- Site keys are public by design. Browsers only open the call window on websites you have registered.
+- Sign-in, permissions and rate limits are enforced on the server. Checks in this code only help people fill in the form.
+
+Found a vulnerability? Please read [SECURITY.md](SECURITY.md).
+
+## Files
+
+| File | Purpose |
 |---|---|
-| `public/widget.js` | 在你的網頁放上通話按鈕，按下後才打開通話視窗 |
-| `public/embed.js` | 通話視窗：填寫資料、通話、留言 |
-| `public/embed.css` | 通話視窗的樣式 |
-| `public/recorder-worklet.js` | 錄語音留言 |
+| [`widget.js`](public/widget.js) | Call button, and opening the call window |
+| [`embed.js`](public/embed.js) | Call window: details, calls and messages |
+| [`embed.css`](public/embed.css) | Call window styles |
+| [`recorder-worklet.js`](public/recorder-worklet.js) | Voice message recording |
 
-## 隱私與安全
+## License
 
-- 按下按鈕之前，不會載入通話視窗，也不會要求麥克風。
-- 通話只走中繼伺服器，雙方看不到彼此的 IP。
-- 會錄音的通話，開始之前就會說明。
-- 網站金鑰（`pk_` 開頭）本來就是公開的；瀏覽器只允許你登記過的網站嵌入通話視窗。
-- 登入、權限與次數限制都由伺服器判斷，這裡的檢查只是方便填寫。
+Source available under the [Business Source License 1.1](LICENSE). In short:
 
-伺服器、App 與主控台的程式不在這裡。
+- **You can** read, study, modify and test it, and use it with Teambell on your own company’s websites.
+- **You cannot** use it for another calling service, sell it, or include it in something you provide to others.
+- Each version becomes available under the MIT License four years after it is published.
 
-## 授權
+The LICENSE file is what applies. For a commercial license, write to [services@juyue.tw](mailto:services@juyue.tw). The Teambell name and logo belong to JUYUE, LLC and are not covered by the license.
 
-原始碼公開，採 Business Source License 1.1（見 `LICENSE`）。
-
-- 可以：閱讀、研究、修改測試；搭配 Teambell 用在自己公司的網站。
-- 不可以：拿去做別的通話服務、販售，或放進你提供給別人的產品。需要的話請聯絡 hello@juyue.tw。
-- 每個版本公開滿四年後轉為 MIT。
-
-Teambell 的名稱與標誌屬於 JUYUE, LLC，不在授權範圍內。安全問題請看 `SECURITY.md`。
+© 2026 JUYUE, LLC

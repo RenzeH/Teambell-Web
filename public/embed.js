@@ -1,4 +1,4 @@
-// 橘越網站通話的撥打畫面。所有文字都用 textContent 寫入，不組 HTML。
+// Teambell call window. All text is written with textContent; no HTML is ever assembled.
 (() => {
   const app = document.getElementById('app');
   const remote = document.getElementById('remote');
@@ -24,15 +24,15 @@
 
   let stream, pc, ws, call, timer, muted = false, closedByUs = false;
   let pendingIce = [], reconnects = 0, connected = false, turnstileWidget;
-  // 畫面重畫或再試一次時，訪客填過的內容不能消失
+  // What the visitor typed must survive redraws and retries.
   const region = (navigator.language || '').split('-')[1];
   const form = { name: '', dial: REGION_DIAL[(region || '').toUpperCase()] || '886', number: '', topic: '', message: '' };
   let site, caller, received = false, back = load;
-  // 有分機的公司才有：要找的分組或分機，以及現在是第幾個人接聽
+  // Only for companies with extensions: the chosen group or extension, and which person is being rung.
   let target = null, turn = 0, transferring = false, leaving = false;
   const targetBody = () => (target ? (target.extension ? { extension: target.extension } : { groupId: target.groupId }) : {});
   const hasMenu = () => Boolean(site && site.groups && site.groups.length > 1);
-  // 分組名稱由公司自己取，只有總機是固定的，可以翻譯
+  // Companies name their own groups. Only the front desk is fixed, so only it can be translated.
   const groupLabel = (group) => (group.isOperator ? t(group.name, 'Front desk') : group.name);
 
   function render({ title, body = '', big, actions = [], recording = false, hint = '' }) {
@@ -97,7 +97,7 @@
     return el;
   }
 
-  /** 組成國際格式。除了義大利，國內號碼開頭的 0 在國際撥號時都要去掉。 */
+  /** Builds an international number. Except in Italy, the leading 0 of a national number is dropped. */
   function readCaller() {
     const digits = form.number.replace(/\D/g, '');
     const national = form.dial === '39' ? digits : digits.replace(/^0+/, '');
@@ -310,7 +310,7 @@
     }, 250);
   }
 
-  /** 瀏覽器的取樣率各不相同，統一成手機也能直接播放的 16 kHz。 */
+  /** Browsers record at different rates. Convert to 16 kHz, which phones can play directly. */
   function downsample(chunks, rate) {
     const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
     const merged = new Float32Array(total);
@@ -473,7 +473,7 @@
     connect();
   }
 
-  /** 要找的人沒接，改響總機。 */
+  /** The requested person did not answer, so ring the front desk instead. */
   function showForwarding() {
     render({
       title: t('正在轉總機', 'Trying the front desk'),
@@ -492,7 +492,7 @@
     ws.onclose = () => { if (!closedByUs) resolveClosed(); };
   }
 
-  /** 連線關閉不代表通話失敗：先問伺服器結果，還沒結束才重連。 */
+  /** A closed socket does not mean the call failed: ask the server first, reconnect only if it is still going. */
   async function resolveClosed() {
     try {
       const res = await fetch(`/v1/calls/${call.callId}/state`, { headers: { authorization: `Bearer ${call.token}` }, cache: 'no-store' });
@@ -502,7 +502,7 @@
         if (state.status === 'ended') return finish(state.outcome);
       }
     } catch {
-      // 網路還沒恢復，下面繼續重試
+      // Still offline; keep retrying below.
     }
     if (reconnects < 6) {
       reconnects += 1;
@@ -520,7 +520,7 @@
     if (m.type === 'transferring' || m.type === 'transfer_failed') { transferring = m.type === 'transferring'; return showInCall.redraw?.(); }
     if (m.type === 'transferred') return switchTo(m.turn);
     if (m.type === 'sync') {
-      // 斷線期間可能已經接通或被轉接
+      // The call may have been answered or transferred while we were offline.
       if (m.turn > turn) return switchTo(m.turn);
       transferring = m.transferring;
       return showInCall.redraw?.();
@@ -539,7 +539,7 @@
     }
   }
 
-  /** 換人接聽：舊的語音連線作廢，和新的人重新建立。 */
+  /** Someone else is taking over: drop the old audio connection and set up a new one. */
   function switchTo(next) {
     if (next <= turn) return undefined;
     turn = next;
@@ -556,9 +556,9 @@
     const res = await fetch(`/v1/calls/${call.callId}/ice`, { method: 'POST', headers: { authorization: `Bearer ${call.token}` } });
     if (!res.ok) { send({ type: 'hangup' }); return; }
     const { iceServers } = await res.json();
-    // 等待期間又換了人，由新的那次負責
+    // It changed hands again while waiting; the newer attempt takes care of it.
     if (current !== turn || closedByUs) return;
-    // 只走中繼，雙方看不到彼此的 IP
+    // Relay only, so neither side can see the other's IP address.
     const peer = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
     pc = peer;
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));

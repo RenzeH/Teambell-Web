@@ -1,4 +1,4 @@
-// 把麥克風的原始聲音傳回主執行緒，由網頁轉成語音留言。
+// Passes raw microphone audio back to the page, which turns it into a voice message.
 class JuyueRecorder extends AudioWorkletProcessor {
   process(inputs) {
     const channel = inputs[0] && inputs[0][0];
