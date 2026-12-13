@@ -1,0 +1,637 @@
+// 橘越網站通話的撥打畫面。所有文字都用 textContent 寫入，不組 HTML。
+(() => {
+  const app = document.getElementById('app');
+  const remote = document.getElementById('remote');
+  const { siteKey, turnstileKey } = app.dataset;
+  const zh = (navigator.language || '').toLowerCase().startsWith('zh');
+  const t = (zhText, enText) => (zh ? zhText : enText);
+
+  const ENDED_TEXT = {
+    completed: [t('通話已結束', 'Call ended'), t('感謝您的來電。', 'Thank you for calling.')],
+    declined: [t('目前無法接聽', 'Unable to answer'), t('對方暫時無法接聽，請稍後再試。', 'They are unavailable right now. Please try again later.')],
+    no_answer: [t('目前無人接聽', 'No answer'), t('對方暫時無法接聽，請稍後再試。', 'They are unavailable right now. Please try again later.')],
+    unreachable: [t('目前無法接通', 'Unable to connect'), t('請稍後再試。', 'Please try again later.')],
+    canceled: [t('已取消', 'Canceled'), ''],
+    dropped: [t('連線中斷', 'Connection lost'), t('請檢查網路後再試一次。', 'Please check your connection and try again.')],
+    max_duration: [t('通話已結束', 'Call ended'), t('已達單次通話時間上限。', 'The maximum call length was reached.')],
+  };
+
+  const DIAL_CODES = ['886', '86', '852', '853', '65', '60', '81', '82', '1', '44', '61', '49', '33', '39', '66', '84', '62', '63', '91'];
+  const REGION_DIAL = { TW: '886', CN: '86', HK: '852', MO: '853', SG: '65', MY: '60', JP: '81', KR: '82', US: '1', CA: '1', GB: '44', AU: '61', DE: '49', FR: '33', IT: '39', TH: '66', VN: '84', ID: '62', PH: '63', IN: '91' };
+  const MISSED = new Set(['no_answer', 'declined', 'unreachable']);
+  const VOICE_RATE = 16000;
+  const VOICE_MAX_SECONDS = 60;
+
+  let stream, pc, ws, call, timer, muted = false, closedByUs = false;
+  let pendingIce = [], reconnects = 0, connected = false, turnstileWidget;
+  // 畫面重畫或再試一次時，訪客填過的內容不能消失
+  const region = (navigator.language || '').split('-')[1];
+  const form = { name: '', dial: REGION_DIAL[(region || '').toUpperCase()] || '886', number: '', topic: '', message: '' };
+  let site, caller, received = false, back = load;
+  // 有分機的公司才有：要找的分組或分機，以及現在是第幾個人接聽
+  let target = null, turn = 0, transferring = false, leaving = false;
+  const targetBody = () => (target ? (target.extension ? { extension: target.extension } : { groupId: target.groupId }) : {});
+  const hasMenu = () => Boolean(site && site.groups && site.groups.length > 1);
+  // 分組名稱由公司自己取，只有總機是固定的，可以翻譯
+  const groupLabel = (group) => (group.isOperator ? t(group.name, 'Front desk') : group.name);
+
+  function render({ title, body = '', big, actions = [], recording = false, hint = '' }) {
+    app.replaceChildren();
+    const content = document.createElement('div');
+    content.className = 'content';
+    if (title) {
+      const h = document.createElement('h1');
+      h.textContent = title;
+      content.append(h);
+    }
+    if (big !== undefined) {
+      const b = document.createElement('div');
+      b.className = 'timer';
+      b.id = 'big';
+      b.textContent = big;
+      content.append(b);
+    }
+    if (body) {
+      const p = document.createElement('p');
+      p.textContent = body;
+      content.append(p);
+    }
+    if (recording) {
+      const r = document.createElement('div');
+      r.className = 'recording';
+      r.textContent = t('錄音中', 'Recording');
+      content.append(r);
+    }
+    app.append(content);
+    if (hint) {
+      const h = document.createElement('p');
+      h.className = 'hint';
+      h.textContent = hint;
+      app.append(h);
+    }
+    for (const a of actions) app.append(button(a));
+  }
+
+  function button({ label, primary, onClick, type = 'button' }) {
+    const btn = document.createElement('button');
+    btn.type = type;
+    btn.textContent = label;
+    btn.className = primary ? 'primary' : 'quiet';
+    if (onClick) btn.addEventListener('click', onClick);
+    return btn;
+  }
+
+  function field(label, control) {
+    const wrap = document.createElement('label');
+    wrap.className = 'field';
+    const span = document.createElement('span');
+    span.textContent = label;
+    wrap.append(span, control);
+    return wrap;
+  }
+
+  function input(key, attrs) {
+    const el = document.createElement(attrs.rows ? 'textarea' : 'input');
+    Object.assign(el, attrs, { value: form[key] });
+    el.addEventListener('input', () => { form[key] = el.value; });
+    return el;
+  }
+
+  /** 組成國際格式。除了義大利，國內號碼開頭的 0 在國際撥號時都要去掉。 */
+  function readCaller() {
+    const digits = form.number.replace(/\D/g, '');
+    const national = form.dial === '39' ? digits : digits.replace(/^0+/, '');
+    return { name: form.name.trim(), phone: `+${form.dial}${national}`, topic: form.topic.trim() || null };
+  }
+
+  function callerError(value) {
+    if (!value.name) return t('請填寫姓名。', 'Please enter your name.');
+    if (!/^\+[1-9]\d{6,14}$/.test(value.phone)) return t('請填寫正確的電話，方便我們回電。', 'Please enter a valid phone number so we can call you back.');
+    return '';
+  }
+
+  function formatNext(ms) {
+    return new Intl.DateTimeFormat(navigator.language || 'en', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(ms);
+  }
+
+  async function load() {
+    render({ title: t('載入中', 'Loading') });
+    let status;
+    try {
+      const res = await fetch(`/v1/sites/${encodeURIComponent(siteKey)}/status`);
+      status = await res.json();
+    } catch {
+      render({ title: t('目前無法使用', 'Currently unavailable'), body: t('請稍後再試。', 'Please try again later.') });
+      return;
+    }
+    site = status;
+    if (status.state === 'closed') return showClosed(status.name, status.nextOpenAt);
+    if (status.state !== 'open') {
+      render({ title: t('目前無法使用', 'Currently unavailable'), body: t('此網站的通話服務尚未啟用。', 'Calling is not enabled for this site.') });
+      return;
+    }
+    home();
+  }
+
+  function home() {
+    if (hasMenu()) showMenu(); else showReady(site);
+  }
+
+  function showMenu() {
+    target = null;
+    app.replaceChildren();
+    const h = document.createElement('h1');
+    h.textContent = t(`與${site.name}通話`, `Call ${site.name}`);
+    const sub = document.createElement('p');
+    sub.className = 'lead';
+    sub.textContent = t('想找哪一位？', 'Who would you like to reach?');
+    app.append(h, sub);
+    for (const group of site.groups) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'option';
+      const name = document.createElement('strong');
+      name.textContent = groupLabel(group);
+      option.append(name);
+      const hint = group.isOperator ? t(group.hint, 'Not sure who to ask') : group.hint;
+      if (hint) {
+        const small = document.createElement('span');
+        small.textContent = hint;
+        option.append(small);
+      }
+      option.addEventListener('click', () => { target = { groupId: group.id, label: groupLabel(group) }; showReady(site); });
+      app.append(option);
+    }
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'link';
+    link.textContent = t('知道分機號碼', 'I know the extension');
+    link.addEventListener('click', () => showExtension());
+    app.append(link);
+  }
+
+  function showExtension(problem = '') {
+    app.replaceChildren();
+    const h = document.createElement('h1');
+    h.textContent = t('輸入分機號碼', 'Enter the extension');
+    const el = document.createElement('form');
+    el.noValidate = true;
+    const number = document.createElement('input');
+    Object.assign(number, { inputMode: 'numeric', maxLength: 4, autocomplete: 'off', value: target?.extension || '' });
+    const error = errorLine();
+    error.textContent = problem;
+    const gap = document.createElement('div');
+    gap.className = 'gap';
+    el.append(h, field(t('分機', 'Extension'), number), error, gap, button({ label: t('下一步', 'Next'), primary: true, type: 'submit' }), button({ label: t('返回', 'Back'), onClick: showMenu }));
+    el.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const extension = number.value.trim();
+      if (!/^\d{3,4}$/.test(extension)) { error.textContent = t('請輸入 3 到 4 位數字。', 'Enter 3 or 4 digits.'); return; }
+      target = { extension, label: t(`分機 ${extension}`, `extension ${extension}`) };
+      showReady(site);
+    });
+    app.append(el);
+    number.focus();
+  }
+
+  function phoneField() {
+    const dial = document.createElement('select');
+    dial.setAttribute('aria-label', t('國碼', 'Country code'));
+    for (const code of DIAL_CODES) dial.append(new Option(`+${code}`, code, false, code === form.dial));
+    dial.addEventListener('change', () => { form.dial = dial.value; });
+    const phone = document.createElement('div');
+    phone.className = 'phone';
+    phone.append(dial, input('number', { type: 'tel', autocomplete: 'tel-national', inputMode: 'tel', placeholder: '912 345 678', maxLength: 20, required: true }));
+    return field(t('電話', 'Phone'), phone);
+  }
+
+  const nameField = () => field(t('姓名', 'Name'), input('name', { type: 'text', autocomplete: 'name', placeholder: t('你的姓名', 'Your name'), maxLength: 60, required: true }));
+
+  function errorLine() {
+    const error = document.createElement('p');
+    error.className = 'error';
+    error.setAttribute('role', 'alert');
+    return error;
+  }
+
+  function showClosed(name, nextOpenAt) {
+    app.replaceChildren();
+    const h = document.createElement('h1');
+    h.textContent = t('目前不在通話時段', 'Outside calling hours');
+    const lead = document.createElement('p');
+    lead.className = 'lead';
+    lead.textContent = nextOpenAt ? t(`下次開放：${formatNext(nextOpenAt)}。可以先留言，我們會回電。`, `Next available: ${formatNext(nextOpenAt)}. Leave a message and we will call you back.`) : t('可以先留言，我們會回電。', 'Leave a message and we will call you back.');
+    const notice = document.createElement('p');
+    notice.className = 'notice';
+    notice.textContent = t('資料只用於這次聯絡與回電。送出留言，即表示你同意。', 'Your details are used only to reply to you. By sending a message you agree.');
+    const error = errorLine();
+    const go = (next) => () => {
+      const value = readCaller();
+      const problem = callerError(value);
+      error.textContent = problem;
+      if (problem) return;
+      caller = value;
+      back = () => showClosed(name, nextOpenAt);
+      next();
+    };
+    const el = document.createElement('form');
+    el.noValidate = true;
+    el.addEventListener('submit', (event) => event.preventDefault());
+    el.append(h, lead, nameField(), phoneField(), notice, error,
+      button({ label: t('錄語音留言', 'Leave a voice message'), primary: true, onClick: go(recordVoice) }),
+      button({ label: t('留下文字', 'Leave a text message'), onClick: go(writeText) }));
+    app.append(el);
+  }
+
+  function writeText() {
+    app.replaceChildren();
+    const h = document.createElement('h1');
+    h.textContent = t('留下文字', 'Leave a message');
+    const box = input('message', { rows: 6, placeholder: t('想告訴我們的事', 'What would you like to tell us?'), maxLength: 1000 });
+    const error = errorLine();
+    const el = document.createElement('form');
+    el.noValidate = true;
+    el.append(h, field(t('內容', 'Message'), box), error, button({ label: t('送出', 'Send'), primary: true, type: 'submit' }), button({ label: t('返回', 'Back'), onClick: back }));
+    el.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const text = form.message.trim();
+      error.textContent = text ? '' : t('請先輸入內容。', 'Please write a message first.');
+      if (text) sendMessage({ text });
+    });
+    app.append(el);
+  }
+
+  async function recordVoice() {
+    render({ title: t('請允許使用麥克風', 'Please allow microphone access') });
+    let mic, ctx;
+    const chunks = [];
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      ctx = new AudioContext();
+      await ctx.audioWorklet.addModule('/recorder-worklet.js');
+      const node = new AudioWorkletNode(ctx, 'juyue-recorder');
+      node.port.onmessage = (event) => chunks.push(event.data);
+      const silent = ctx.createGain();
+      silent.gain.value = 0;
+      ctx.createMediaStreamSource(mic).connect(node);
+      node.connect(silent).connect(ctx.destination);
+    } catch {
+      if (mic) mic.getTracks().forEach((track) => track.stop());
+      if (ctx) ctx.close();
+      render({ title: t('無法使用麥克風', 'Microphone unavailable'), body: t('可以改用文字留言。', 'You can leave a text message instead.'), actions: [{ label: t('留下文字', 'Leave a text message'), primary: true, onClick: writeText }] });
+      return;
+    }
+    const began = Date.now();
+    let done = false;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      clearInterval(ticker);
+      mic.getTracks().forEach((track) => track.stop());
+      const rate = ctx.sampleRate;
+      ctx.close();
+      const samples = downsample(chunks, rate);
+      if (samples.length < VOICE_RATE / 2) {
+        render({ title: t('留言太短', 'That was too short'), body: t('請再錄一次。', 'Please try again.'), actions: [{ label: t('重錄', 'Record again'), primary: true, onClick: recordVoice }, { label: t('返回', 'Back'), onClick: back }] });
+        return;
+      }
+      render({
+        title: t('要送出這段留言嗎？', 'Send this message?'),
+        body: t(`長度 ${Math.ceil(samples.length / VOICE_RATE)} 秒。`, `${Math.ceil(samples.length / VOICE_RATE)} seconds long.`),
+        actions: [{ label: t('送出', 'Send'), primary: true, onClick: () => sendMessage({ audio: encodeWav(samples) }) }, { label: t('重錄', 'Record again'), onClick: recordVoice }],
+      });
+    };
+    render({ big: '0:00', body: t('請開始說話，最長 60 秒。', 'Please speak now, up to 60 seconds.'), recording: true, actions: [{ label: t('完成', 'Done'), primary: true, onClick: stop }] });
+    const ticker = setInterval(() => {
+      const seconds = Math.floor((Date.now() - began) / 1000);
+      const el = document.getElementById('big');
+      if (el) el.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      if (seconds >= VOICE_MAX_SECONDS) stop();
+    }, 250);
+  }
+
+  /** 瀏覽器的取樣率各不相同，統一成手機也能直接播放的 16 kHz。 */
+  function downsample(chunks, rate) {
+    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const merged = new Float32Array(total);
+    let at = 0;
+    for (const chunk of chunks) { merged.set(chunk, at); at += chunk.length; }
+    const ratio = rate / VOICE_RATE;
+    const length = Math.min(Math.floor(total / ratio), VOICE_RATE * VOICE_MAX_SECONDS);
+    const out = new Int16Array(length);
+    for (let i = 0; i < length; i++) {
+      const from = Math.floor(i * ratio);
+      const to = Math.max(from + 1, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      for (let j = from; j < to; j++) sum += merged[j] || 0;
+      out[i] = Math.max(-1, Math.min(1, sum / (to - from))) * 32767;
+    }
+    return out;
+  }
+
+  function encodeWav(samples) {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const tag = (at, text) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+    tag(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); tag(8, 'WAVE'); tag(12, 'fmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, VOICE_RATE, true); view.setUint32(28, VOICE_RATE * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    tag(36, 'data'); view.setUint32(40, samples.length * 2, true);
+    new Int16Array(buffer, 44).set(samples);
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  async function sendMessage(content) {
+    render({ title: t('送出中', 'Sending') });
+    let status;
+    try {
+      const data = new FormData();
+      data.append('siteKey', siteKey);
+      for (const [key, value] of Object.entries(targetBody())) data.append(key, value);
+      data.append('turnstileToken', await turnstileToken());
+      data.append('name', caller.name);
+      data.append('phone', caller.phone);
+      if (content.audio) data.append('audio', content.audio, 'message.wav');
+      else data.append('text', content.text);
+      const res = await fetch('/v1/messages', { method: 'POST', body: data });
+      status = (await res.json()).status;
+    } catch {
+      status = 'failed';
+    }
+    if (status === 'sent') {
+      render({ title: t('已收到你的留言', 'Message received'), body: t(`我們會盡快回電到 ${caller.phone}。`, `We will call you back at ${caller.phone} as soon as we can.`) });
+    } else if (status === 'rate_limited') {
+      render({ title: t('請稍後再試', 'Please try again later'), body: t('短時間內送出次數過多。', 'Too many attempts in a short time.') });
+    } else {
+      render({ title: t('沒有送出', 'Not sent'), body: t('請再試一次。', 'Please try again.'), actions: [{ label: t('再試一次', 'Try again'), primary: true, onClick: () => sendMessage(content) }] });
+    }
+  }
+
+  function showReady(status) {
+    site = status;
+    app.replaceChildren();
+    const h = document.createElement('h1');
+    h.textContent = target ? t(`找${target.label}`, `Call ${target.label}`) : t(`與${status.name}通話`, `Call ${status.name}`);
+    const sub = document.createElement('p');
+    sub.className = 'lead';
+    sub.textContent = target ? status.name : t('現在可以接聽', 'Available now');
+
+    const notice = document.createElement('p');
+    notice.className = 'notice';
+    const use = t('資料只用於這次聯絡與回電。按下開始通話，即表示你同意。', 'Your details are used only for this call and any callback. By starting the call you agree.');
+    notice.textContent = status.recording ? `${t('通話將會錄音。', 'This call will be recorded.')} ${use}` : use;
+    const error = errorLine();
+
+    const el = document.createElement('form');
+    el.noValidate = true;
+    el.append(
+      h, sub, nameField(), phoneField(),
+      field(t('想詢問的事（選填）', 'What is this about? (optional)'), input('topic', { rows: 3, placeholder: t('例如產品、報價或交期', 'For example products, pricing or lead time'), maxLength: 300 })),
+      notice, error,
+      button({ label: t('開始通話', 'Start call'), primary: true, type: 'submit' }),
+    );
+    if (target) el.append(button({ label: t('返回', 'Back'), onClick: home }));
+    el.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const value = readCaller();
+      const problem = callerError(value);
+      error.textContent = problem;
+      if (problem) return;
+      caller = value;
+      start(status);
+    });
+    app.append(el);
+  }
+
+  function turnstileToken() {
+    return new Promise((resolve, reject) => {
+      const begin = Date.now();
+      const wait = () => {
+        if (!window.turnstile) {
+          if (Date.now() - begin > 10000) return reject(new Error('turnstile'));
+          return setTimeout(wait, 100);
+        }
+        if (turnstileWidget !== undefined) window.turnstile.remove(turnstileWidget);
+        turnstileWidget = window.turnstile.render('#turnstile', {
+          sitekey: turnstileKey,
+          appearance: 'interaction-only',
+          callback: resolve,
+          'error-callback': () => reject(new Error('turnstile')),
+        });
+      };
+      wait();
+    });
+  }
+
+  async function start(status) {
+    render({ title: t('請允許使用麥克風', 'Please allow microphone access') });
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch {
+      render({
+        title: t('無法使用麥克風', 'Microphone unavailable'),
+        body: t('請在瀏覽器設定中允許此網站使用麥克風，然後再試一次。', 'Please allow microphone access in your browser settings and try again.'),
+        actions: [{ label: t('再試一次', 'Try again'), primary: true, onClick: () => start(status) }],
+      });
+      return;
+    }
+    render({ title: t('連線中', 'Connecting') });
+    let result;
+    try {
+      const turnstileResponse = await turnstileToken();
+      const res = await fetch('/v1/calls', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ siteKey, turnstileToken: turnstileResponse, consent: true, caller, ...targetBody(), pageUrl: document.referrer || null }),
+      });
+      result = await res.json();
+    } catch {
+      return finish('unreachable');
+    }
+    received = result.status === 'ringing' || result.status === 'unreachable';
+    switch (result.status) {
+      case 'ringing': call = result; return ring(result.forwarded);
+      case 'unknown_extension': stopMic(); return showExtension(t('沒有這個分機，請再確認號碼。', 'No such extension. Please check the number.'));
+      case 'closed': stopMic(); return showClosed(status.name, result.nextOpenAt);
+      case 'busy':
+        stopMic();
+        return render({ title: t('通話中', 'Line busy'), body: t('對方正在通話中，請稍後再試。', 'They are on another call. Please try again shortly.'), actions: [{ label: t('再試一次', 'Try again'), primary: true, onClick: load }] });
+      case 'rate_limited':
+        stopMic();
+        return render({ title: t('請稍後再試', 'Please try again later'), body: t('短時間內撥打次數過多。', 'Too many attempts in a short time.') });
+      default: return finish('unreachable');
+    }
+  }
+
+  function ring(forwarded) {
+    if (forwarded) showForwarding();
+    else render({
+      title: target ? t(`正在找${target.label}`, `Calling ${target.label}`) : t('正在撥打', 'Calling'),
+      body: t('請稍候，電話正在響。', 'Please wait while the phone rings.'),
+      actions: [{ label: t('取消', 'Cancel'), onClick: () => send({ type: 'cancel' }) }],
+    });
+    connect();
+  }
+
+  /** 要找的人沒接，改響總機。 */
+  function showForwarding() {
+    render({
+      title: t('正在轉總機', 'Trying the front desk'),
+      body: t(`${target.label}現在沒有接聽，改由總機為你服務。`, `${target.label} is not answering. The front desk will help you.`),
+      actions: [
+        { label: t('改用留言', 'Leave a message instead'), primary: true, onClick: () => { leaving = true; send({ type: 'cancel' }); } },
+        { label: t('取消', 'Cancel'), onClick: () => send({ type: 'cancel' }) },
+      ],
+    });
+  }
+
+  function connect() {
+    ws = new WebSocket(`wss://${location.host}/v1/calls/${call.callId}/socket`, ['juyue-call.v1', call.token]);
+    ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+    ws.onopen = () => { reconnects = 0; };
+    ws.onclose = () => { if (!closedByUs) resolveClosed(); };
+  }
+
+  /** 連線關閉不代表通話失敗：先問伺服器結果，還沒結束才重連。 */
+  async function resolveClosed() {
+    try {
+      const res = await fetch(`/v1/calls/${call.callId}/state`, { headers: { authorization: `Bearer ${call.token}` }, cache: 'no-store' });
+      if (res.ok) {
+        const state = await res.json();
+        if (closedByUs) return;
+        if (state.status === 'ended') return finish(state.outcome);
+      }
+    } catch {
+      // 網路還沒恢復，下面繼續重試
+    }
+    if (reconnects < 6) {
+      reconnects += 1;
+      setTimeout(() => { if (!closedByUs) connect(); }, 1500);
+    } else {
+      finish('dropped');
+    }
+  }
+
+  const send = (m) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+
+  async function onMessage(m) {
+    if (m.type === 'accepted') { if (turn > 0) return undefined; turn = 1; return startMedia(); }
+    if (m.type === 'forwarding' && target) return showForwarding();
+    if (m.type === 'transferring' || m.type === 'transfer_failed') { transferring = m.type === 'transferring'; return showInCall.redraw?.(); }
+    if (m.type === 'transferred') return switchTo(m.turn);
+    if (m.type === 'sync') {
+      // 斷線期間可能已經接通或被轉接
+      if (m.turn > turn) return switchTo(m.turn);
+      transferring = m.transferring;
+      return showInCall.redraw?.();
+    }
+    if (m.type === 'ended') return finish(m.outcome);
+    if (m.type === 'signal') {
+      const { kind, sdp, candidate } = m.data || {};
+      if (kind === 'answer') {
+        await pc.setRemoteDescription({ type: 'answer', sdp });
+        for (const c of pendingIce) await pc.addIceCandidate(c);
+        pendingIce = [];
+      } else if (kind === 'ice') {
+        if (pc && pc.remoteDescription) await pc.addIceCandidate(candidate);
+        else pendingIce.push(candidate);
+      }
+    }
+  }
+
+  /** 換人接聽：舊的語音連線作廢，和新的人重新建立。 */
+  function switchTo(next) {
+    if (next <= turn) return undefined;
+    turn = next;
+    transferring = false;
+    if (pc) pc.close();
+    pc = undefined;
+    pendingIce = [];
+    return startMedia();
+  }
+
+  async function startMedia() {
+    connected = true;
+    const current = turn;
+    const res = await fetch(`/v1/calls/${call.callId}/ice`, { method: 'POST', headers: { authorization: `Bearer ${call.token}` } });
+    if (!res.ok) { send({ type: 'hangup' }); return; }
+    const { iceServers } = await res.json();
+    // 等待期間又換了人，由新的那次負責
+    if (current !== turn || closedByUs) return;
+    // 只走中繼，雙方看不到彼此的 IP
+    const peer = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
+    pc = peer;
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    pc.ontrack = (e) => { remote.srcObject = e.streams[0] ?? new MediaStream([e.track]); remote.play().catch(() => {}); };
+    pc.onicecandidate = (e) => { if (e.candidate && pc === peer) send({ type: 'signal', data: { kind: 'ice', candidate: e.candidate } }); };
+    showInCall();
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    if (pc !== peer) return;
+    send({ type: 'signal', data: { kind: 'offer', sdp: offer.sdp } });
+  }
+
+  let began;
+  function clock() {
+    const s = Math.floor((Date.now() - began) / 1000);
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function showInCall() {
+    if (began) return showInCall.redraw();
+    began = Date.now();
+    const draw = () => render({
+      big: clock(),
+      body: transferring ? t('轉接中，請稍候。', 'Transferring, please hold.') : t(`與${site.name}通話中`, `On a call with ${site.name}`),
+      recording: site.recording,
+      actions: [
+        { label: muted ? t('取消靜音', 'Unmute') : t('靜音', 'Mute'), onClick: toggleMute },
+        { label: t('掛斷', 'Hang up'), primary: true, onClick: () => send({ type: 'hangup' }) },
+      ],
+    });
+    showInCall.redraw = draw;
+    draw();
+    timer = setInterval(() => {
+      const el = document.getElementById('big');
+      if (el) el.textContent = clock();
+    }, 1000);
+  }
+
+  function toggleMute() {
+    muted = !muted;
+    stream.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+    showInCall.redraw();
+  }
+
+  function stopMic() {
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    stream = undefined;
+  }
+
+  function finish(outcome) {
+    closedByUs = true;
+    clearInterval(timer);
+    if (ws) ws.close();
+    if (pc) pc.close();
+    stopMic();
+    connected = false;
+    if ((MISSED.has(outcome) || (leaving && outcome === 'canceled')) && received) {
+      render({
+        title: leaving ? t('留下訊息', 'Leave a message') : outcome === 'declined' ? t('通話已結束', 'Call ended') : t('現在沒有接到', 'We missed your call'),
+        body: t(`我們已經收到你的資料，會盡快回電到 ${caller.phone}。`, `We have your details and will call you back at ${caller.phone} as soon as we can.`),
+        hint: t('想多說一些？', 'Anything to add?'),
+        actions: [
+          { label: t('錄語音留言', 'Leave a voice message'), primary: true, onClick: recordVoice },
+          { label: t('留下文字', 'Leave a text message'), onClick: writeText },
+        ],
+      });
+      back = () => finish(outcome);
+      return;
+    }
+    const [title, body] = ENDED_TEXT[outcome] || ENDED_TEXT.unreachable;
+    render({ title, body });
+  }
+
+  window.addEventListener('pagehide', () => send({ type: 'hangup' }));
+  load();
+})();
