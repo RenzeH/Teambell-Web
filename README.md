@@ -33,7 +33,7 @@ Load the script from the address above; there is nothing to host. Teambell is no
 
 ## What happens on a call
 
-1. The page shows a button. Nothing else loads, and the microphone is not requested.
+1. The page loads the button’s style settings and shows the button. The call window does not load, and the microphone is not requested.
 2. The visitor clicks, and the call window opens.
 3. They enter a name and phone number, then start the call.
 4. Your Macs and iPhones ring. If nobody answers, the visitor can leave a message.

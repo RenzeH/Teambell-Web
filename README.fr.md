@@ -33,7 +33,7 @@ Chargez le script depuis l’adresse ci-dessus ; il n’y a rien à héberger. L
 
 ## Le déroulement d’un appel
 
-1. La page affiche un bouton. Rien d’autre n’est chargé et le micro n’est pas demandé.
+1. La page charge les réglages de style du bouton et l’affiche. La fenêtre d’appel n’est pas chargée et le micro n’est pas demandé.
 2. Le visiteur clique et la fenêtre d’appel s’ouvre.
 3. Il indique son nom et son numéro, puis lance l’appel.
 4. Vos Mac et iPhone sonnent. Si personne ne répond, il peut laisser un message.
